@@ -1,3 +1,20 @@
+"""
+HWMonitor - Hardware Monitoring System
+========================================
+This script monitors CPU, GPU, RAM, and external temperature sensors in real-time.
+It logs all data to a CSV file and optionally sends data via serial communication.
+
+Requirements:
+    - psutil: Cross-platform library for system and process utilities
+    - wmi: Windows Management Instrumentation for hardware access
+    - pyserial: Serial port communication
+    - pynvml: NVIDIA GPU monitoring library
+    - Open Hardware Monitor: Must be running in the background for CPU temp readings
+
+Author: Hardware Monitoring Team
+License: MIT
+"""
+
 import time
 import csv
 import psutil
@@ -10,21 +27,28 @@ from pynvml import (
     nvmlDeviceGetName, nvmlShutdown, nvmlDeviceGetCount
 )
 
-# Initialize NVIDIA NVML to retrieve GPU data
+# Initialize NVIDIA NVML (NVIDIA Management Library) to retrieve GPU data
 nvmlInit()
+
+# Connect to Open Hardware Monitor via WMI for CPU temperature readings
 w = wmi.WMI(namespace=r"root\OpenHardwareMonitor")
+
+# Define the path where hardware monitoring data will be logged
 log_file = r"C:\Users\olegn\Documents\HWMonitor\HWMonitor\hardware_log.csv"
 
-# Create directory if it does not exist
+# Create log directory if it does not exist
+# This ensures the CSV file can be created without errors
 log_dir = os.path.dirname(log_file)
 if not os.path.exists(log_dir):
     os.makedirs(log_dir)
 
-# Create CSV header if the file does not exist
+# Create CSV file with headers if it does not exist
+# This initializes the log file with column names for all monitored parameters
 if not os.path.exists(log_file):
     try:
         with open(log_file, mode="w", newline="") as file:
             writer = csv.writer(file)
+            # Write CSV header row with all monitored parameters
             writer.writerow([
                 "Timestamp", "CPU Package Temp (°C)", "CPU Usage (%)", "CPU Clock Speed (MHz)",
                 "GPU Name", "GPU Temp (°C)", "GPU Usage (%)", "GPU Memory Usage (MB)",
@@ -35,7 +59,9 @@ if not os.path.exists(log_file):
         print(f"Error creating CSV file: {e}")
         exit()
 
-# Attempt to open the serial port
+# Attempt to open the serial port for Arduino communication
+# COM5 is the default port - change this to match your Arduino's port
+# Baud rate: 9600, Timeout: 1 second
 try:
     ser = serial.Serial('COM5', 9600, timeout=1)
 except serial.SerialException as e:
@@ -44,21 +70,39 @@ except serial.SerialException as e:
 
 print("Monitoring started. Data is being saved to:", log_file)
 
+# Wait for Arduino to initialize and serial connection to stabilize
 time.sleep(2)
 
-# Function to read temperatures from Arduino
+# Function to read temperatures from Arduino serial port
 def read_temperatures():
+    """
+    Reads temperature data from Arduino via serial port.
+    
+    Expected format: "AirIn:XX.XX\tAirRadiator:XX.XX\tAirCase:XX.XX\tAirPowerSupply:XX.XX"
+    
+    Returns:
+        tuple: Four temperature values (float) or (None, None, None, None) if invalid
+    """
     line = ser.readline().decode('utf-8').strip()
     if line.startswith("AirIn:"):
-        temp1 = float(line.split("\t")[0].split(":")[1])
-        temp2 = float(line.split("\t")[1].split(":")[1])
-        temp3 = float(line.split("\t")[2].split(":")[1])
-        temp4 = float(line.split("\t")[3].split(":")[1])
+        # Parse tab-separated temperature values from Arduino
+        temp1 = float(line.split("\t")[0].split(":")[1])  # Air intake temperature
+        temp2 = float(line.split("\t")[1].split(":")[1])  # Radiator temperature
+        temp3 = float(line.split("\t")[2].split(":")[1])  # Case temperature
+        temp4 = float(line.split("\t")[3].split(":")[1])  # Power supply temperature
         return temp1, temp2, temp3, temp4
     return None, None, None, None
 
-# Function to get CPU package temperature
+# Function to get CPU package temperature from Open Hardware Monitor
 def get_cpu_package_temperature():
+    """
+    Retrieves the CPU package temperature via Open Hardware Monitor WMI interface.
+    
+    Note: Requires Open Hardware Monitor to be running in the background.
+    
+    Returns:
+        int: CPU package temperature in Celsius, or None if not available
+    """
     for sensor in w.Sensor():
         if sensor.SensorType == "Temperature" and "CPU Package" in sensor.Name:
             return int(sensor.Value)
@@ -66,27 +110,56 @@ def get_cpu_package_temperature():
 
 # Function to get average CPU clock speed
 def get_cpu_clock_speed():
+    """
+    Retrieves the average CPU clock speed across all cores.
+    
+    First attempts to get clock speed from Open Hardware Monitor WMI.
+    Falls back to psutil if WMI data is unavailable.
+    
+    Returns:
+        int or str: Average CPU clock speed in MHz, or "N/A" if unavailable
+    """
     sensors = w.Sensor()
+    # Get clock speed readings from all CPU cores
     cpu_clocks = [s.Value for s in sensors if s.SensorType == "Clock" and "CPU Core" in s.Name]
     
     if cpu_clocks:
+        # Calculate average clock speed across all cores
         return int(sum(cpu_clocks) / len(cpu_clocks))
     else:
+        # Fallback to psutil if Open Hardware Monitor data is not available
         cpu_freq_info = psutil.cpu_freq()
         return cpu_freq_info.current if cpu_freq_info else "N/A"
 
-# Function to get GPU data
+# Function to get GPU data from all available NVIDIA GPUs
 def get_gpu_data():
+    """
+    Retrieves monitoring data from all NVIDIA GPUs using NVML.
+    
+    Collects:
+        - GPU name and index
+        - Temperature (Celsius)
+        - Utilization percentage
+        - Memory usage (MB)
+    
+    Returns:
+        list: List of dictionaries containing GPU data for each detected GPU
+    """
     gpu_count = nvmlDeviceGetCount()
     gpu_data = []
     
     for i in range(gpu_count):
         try:
+            # Get handle for the GPU at index i
             gpu_handle = nvmlDeviceGetHandleByIndex(i)
             gpu_name = nvmlDeviceGetName(gpu_handle)
+            # Create abbreviated name (e.g., "GPU 0 (NVIDIA)")
             gpu_abbr_name = f"GPU {i} ({gpu_name.split()[0]})"
+            # Get GPU temperature in Celsius
             gpu_temp = int(nvmlDeviceGetTemperature(gpu_handle, 0))
+            # Get GPU utilization percentage
             gpu_utilization = int(nvmlDeviceGetUtilizationRates(gpu_handle).gpu)
+            # Get GPU memory usage in MB (converted from bytes)
             gpu_memory = int(nvmlDeviceGetMemoryInfo(gpu_handle).used / (1024 ** 2))
             
             gpu_data.append({
@@ -97,6 +170,7 @@ def get_gpu_data():
             })
         except Exception as e:
             print(f"Error retrieving data from GPU {i}: {e}")
+            # Add placeholder data if GPU reading fails
             gpu_data.append({
                 'name': f"GPU {i}",
                 'temperature': "N/A",
@@ -106,46 +180,70 @@ def get_gpu_data():
     
     return gpu_data
 
-# Main monitoring loop
+# Main monitoring loop - continuously collects and logs hardware data
 try:
     while True:
+        # Get current timestamp for data logging
         timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
-        cpu_usage = psutil.cpu_percent()
-        ram_usage = int(psutil.virtual_memory().percent)
-        total_ram = int(psutil.virtual_memory().total / (1024 ** 2))
+        
+        # Collect CPU metrics
+        cpu_usage = psutil.cpu_percent()  # CPU usage percentage
+        
+        # Collect RAM metrics
+        ram_usage = int(psutil.virtual_memory().percent)  # RAM usage percentage
+        total_ram = int(psutil.virtual_memory().total / (1024 ** 2))  # Total RAM in MB
+        
+        # Collect CPU clock speed and temperature
         cpu_freq = get_cpu_clock_speed()
         cpu_package_temp = get_cpu_package_temperature() or "N/A"
+        
+        # Collect GPU data for all available GPUs
         gpu_data = get_gpu_data()
+        
+        # Read external temperature sensors from Arduino
         temp_air_in, temp_air_radiator, temp_air_case, temp_air_power_supply = read_temperatures() or ("N/A", "N/A", "N/A", "N/A")
 
+        # Log data for each GPU separately (allows tracking multiple GPUs)
         for gpu in gpu_data:
+            # Prepare data row with all monitored parameters
             data_row = [timestamp, cpu_package_temp, cpu_usage, cpu_freq,
                         gpu['name'], gpu['temperature'], gpu['utilization'],
                         gpu['memory'], ram_usage, total_ram, temp_air_in, temp_air_radiator, temp_air_case, temp_air_power_supply]
+            
+            # Write data to CSV log file
             try:
                 with open(log_file, mode="a", newline="") as file:
                     writer = csv.writer(file)
                     writer.writerow(data_row)
-                    file.flush()
+                    file.flush()  # Ensure data is written immediately
             except Exception as e:
                 print(f"Error writing to CSV file: {e}")
             
+            # Format data for serial transmission (tab-separated values)
             data_to_send = f"{timestamp}\t{cpu_package_temp}°C\t{cpu_usage}%\t{cpu_freq} MHz\t{gpu['name']}\t{gpu['temperature']}°C\t{gpu['utilization']}%\t{gpu['memory']} MB\t{ram_usage}%\t{total_ram} MB\t{temp_air_in}°C\t{temp_air_radiator}°C\t{temp_air_case}°C\t{temp_air_power_supply}°C\n"
             
+            # Send data via serial port to external device (e.g., display)
             try:
                 ser.write(data_to_send.encode())
             except Exception as e:
                 print(f"Error sending data via serial: {e}")
 
+        # Format GPU data for console display
         gpu_display = " | ".join([f"{gpu['name']} | Temp: {gpu['temperature']}°C | Usage: {gpu['utilization']}% | Mem: {gpu['memory']} MB" for gpu in gpu_data])
+        
+        # Print real-time monitoring data to console
         print(f"{timestamp} | CPU Temp: {cpu_package_temp}°C | CPU Usage: {cpu_usage}% | CPU Clock: {cpu_freq} MHz | {gpu_display} | RAM Usage: {ram_usage}% | Total RAM: {total_ram} MB | AirIn Temp: {temp_air_in}°C | AirRadiator Temp: {temp_air_radiator}°C | AirCase Temp: {temp_air_case}°C | AirPowerSupply Temp: {temp_air_power_supply}°C")
+        
+        # Wait 2 seconds before next reading
         time.sleep(2)
 
 except KeyboardInterrupt:
+    # Handle Ctrl+C gracefully
     print("Monitoring interrupted.")
 
 finally:
-    nvmlShutdown()
+    # Clean up resources on exit
+    nvmlShutdown()  # Shutdown NVIDIA NVML
     if ser.is_open:
-        ser.close()
+        ser.close()  # Close serial port connection
         print("Serial port closed successfully!")
